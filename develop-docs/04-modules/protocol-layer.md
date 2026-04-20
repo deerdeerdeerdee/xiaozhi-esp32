@@ -3,8 +3,8 @@ title: 协议层深度拆解
 status: active
 summary: 解释 Protocol 抽象层如何统一会话控制消息，并比较 WebSocket 与 MQTT+UDP 两种实现的握手、音频承载、错误处理和重连策略。
 keywords: [protocol, websocket, mqtt, udp, hello, session, mcp, transport, aes-ctr, binary-protocol]
-source_files: [main/protocols/protocol.h, main/protocols/protocol.cc, main/protocols/websocket_protocol.h, main/protocols/websocket_protocol.cc, main/protocols/mqtt_protocol.h, main/protocols/mqtt_protocol.cc, docs/websocket.md, docs/mqtt-udp.md, docs/mcp-protocol.md]
-updated: 2026-04-18
+source_files: [main/application.cc, main/ota.cc, main/protocols/protocol.h, main/protocols/protocol.cc, main/protocols/websocket_protocol.h, main/protocols/websocket_protocol.cc, main/protocols/mqtt_protocol.h, main/protocols/mqtt_protocol.cc, docs/websocket.md, docs/mqtt-udp.md, docs/mcp-protocol.md]
+updated: 2026-04-20
 ---
 
 # 协议层深度拆解
@@ -182,6 +182,172 @@ Application::InitializeProtocol()
 - 再申请一个独立的数据通道
 
 这和很多后端系统里的“控制面 / 数据面分离”是同一种思路。
+
+## 设备接入服务器的细时序图
+
+这一节专门回答一个很具体的问题：
+
+- 设备到底先连谁
+- 什么时候拿服务器配置
+- 什么时候真正进入对话服务器
+- WebSocket 和 MQTT 路线在时序上到底差在哪
+
+最关键的前置结论是：
+
+- 设备通常不是一上电就直接连“对话服务器”
+- 它一般会先连“配置/激活/OTA 服务器”
+- 拿到 `mqtt` 或 `websocket` 配置后，才去接入真正的会话服务
+
+### 1. 从联网到拿到会话配置的总链路
+
+```mermaid
+sequenceDiagram
+    participant Board as Board/Network
+    participant App as Application
+    participant Ota as Ota
+    participant Cfg as 配置/OTA服务器
+    participant Proto as Protocol
+    participant Sess as 会话服务器
+
+    Board->>App: Network Connected
+    App->>App: HandleNetworkConnectedEvent()
+    App->>App: 创建 ActivationTask
+    App->>Ota: new Ota()
+    App->>Ota: CheckAssetsVersion()
+    App->>Ota: CheckNewVersion()
+    Ota->>Cfg: HTTP CheckVersion
+    Cfg-->>Ota: firmware + activation + mqtt/websocket + server_time
+    Ota->>Ota: 写入 Settings("mqtt") 或 Settings("websocket")
+    alt 需要激活
+        App->>Ota: Activate()
+        Ota->>Cfg: HTTP POST /activate
+        Cfg-->>Ota: activation success / timeout
+    end
+    App->>App: InitializeProtocol()
+    alt OTA 返回 mqtt 配置
+        App->>Proto: 创建 MqttProtocol
+    else OTA 返回 websocket 配置
+        App->>Proto: 创建 WebsocketProtocol
+    else 未返回协议配置
+        App->>Proto: 默认回退 MqttProtocol
+    end
+    App->>Proto: protocol->Start()
+    Note over Proto,Sess: 这一步只是准备协议层，不一定已经打开音频会话
+```
+
+这张图里要特别区分两类服务器：
+
+- `配置/OTA服务器`
+  - 提供版本检查、激活、协议接入参数
+- `会话服务器`
+  - 真正承接语音会话、JSON 控制消息、音频流
+
+### 2. WebSocket 路线的细时序
+
+```mermaid
+sequenceDiagram
+    participant User as 用户/按键/唤醒词
+    participant App as Application
+    participant WS as WebsocketProtocol
+    participant Net as Network/WebSocket
+    participant Sess as WebSocket会话服务器
+    participant Audio as AudioService
+
+    User->>App: ToggleChatState / WakeWordInvoke
+    App->>App: ContinueOpenAudioChannel()
+    App->>WS: OpenAudioChannel()
+    WS->>WS: 从 Settings("websocket") 读取 url/token/version
+    WS->>Net: CreateWebSocket(1)
+    WS->>Sess: Connect(url)
+    Sess-->>WS: WebSocket connected
+    WS->>Sess: 发送 hello(JSON)
+    Note over WS,Sess: hello 中声明 transport=websocket、audio_params、mcp 能力
+    Sess-->>WS: 返回 hello(JSON)
+    WS->>WS: ParseServerHello()
+    WS->>WS: 保存 session_id / server_sample_rate / frame_duration
+    WS-->>App: OnAudioChannelOpened()
+    App->>App: SetListeningMode(...)
+    App->>WS: SendStartListening(...)
+    App->>Audio: EnableVoiceProcessing(true)
+    Audio-->>App: on_send_queue_available
+    App->>WS: SendAudio(packet)
+    Sess-->>WS: JSON(tts/llm/stt/system/mcp)
+    WS-->>App: OnIncomingJson(...)
+    Sess-->>WS: Binary audio
+    WS-->>App: OnIncomingAudio(packet)
+    App->>Audio: PushPacketToDecodeQueue(packet)
+```
+
+这个分支的特点是：
+
+- `Start()` 几乎不做事
+- 真正建连接发生在 `OpenAudioChannel()`
+- 控制消息和音频都走同一条 WebSocket
+- 收到服务端 `hello` 之后，才算“会话真的打开了”
+
+### 3. MQTT + UDP 路线的细时序
+
+```mermaid
+sequenceDiagram
+    participant App as Application
+    participant MQTT as MqttProtocol
+    participant MqttSrv as MQTT服务器
+    participant UdpSrv as UDP音频服务器
+    participant Audio as AudioService
+
+    App->>MQTT: protocol->Start()
+    MQTT->>MQTT: StartMqttClient(false)
+    MQTT->>MqttSrv: Connect(endpoint, client_id, username, password)
+    MqttSrv-->>MQTT: MQTT connected
+
+    App->>MQTT: OpenAudioChannel()
+    MQTT->>MqttSrv: Publish hello(JSON)
+    Note over MQTT,MqttSrv: hello 中声明 transport=udp、audio_params、mcp 能力
+    MqttSrv-->>MQTT: OnMessage hello(JSON)
+    MQTT->>MQTT: ParseServerHello()
+    MQTT->>MQTT: 保存 session_id / server_sample_rate / frame_duration
+    MQTT->>MQTT: 解析 udp.server / udp.port / key / nonce
+    MQTT->>MQTT: 初始化 AES-CTR 上下文
+    MQTT->>MQTT: CreateUdp(2)
+    MQTT->>UdpSrv: udp_->Connect(server, port)
+    MQTT-->>App: OnAudioChannelOpened()
+
+    App->>MQTT: SendStartListening(...)
+    App->>Audio: EnableVoiceProcessing(true)
+    Audio-->>App: on_send_queue_available
+    App->>MQTT: SendAudio(packet)
+    MQTT->>MQTT: 用 key + nonce + sequence 加密音频
+    MQTT->>UdpSrv: 发送加密 UDP 音频包
+
+    UdpSrv-->>MQTT: 下行加密 UDP 音频包
+    MQTT->>MQTT: 解密并校验 sequence
+    MQTT-->>App: OnIncomingAudio(packet)
+    App->>Audio: PushPacketToDecodeQueue(packet)
+
+    MqttSrv-->>MQTT: JSON(tts/llm/stt/system/mcp/goodbye)
+    MQTT-->>App: OnIncomingJson(...)
+```
+
+这个分支比 WebSocket 多了一层：
+
+- MQTT 只是控制面
+- UDP 才是音频面
+
+所以它会多出下面这些步骤：
+
+- 先建立 MQTT 控制连接
+- 再通过 `hello` 申请 UDP 音频通道
+- 服务端下发 `udp.server/port/key/nonce`
+- 后续音频走加密 UDP
+
+### 4. 三张图连起来后，最该记住的东西
+
+如果把整个链路压缩成 4 句话，最值得记住的是：
+
+1. 网络连上后，设备先访问配置/激活服务器，不是先访问对话服务器。
+2. OTA 返回的 `mqtt` 或 `websocket` 配置，决定后面会用哪种协议接入会话服务。
+3. `protocol->Start()` 只是准备协议层，真正开始一轮会话通常还要等 `OpenAudioChannel()`。
+4. 无论 WebSocket 还是 MQTT，收到服务端 `hello` 并拿到 `session_id` 后，才算这轮语音会话真正建立完成。
 
 ## `Protocol` 抽象层
 
