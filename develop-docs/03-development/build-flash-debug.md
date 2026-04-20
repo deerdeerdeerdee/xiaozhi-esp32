@@ -4,16 +4,23 @@ status: seed
 summary: 记录本项目的 ESP-IDF 开发环境、常用构建命令、板型构建方式和调试入口。
 keywords: [build, flash, debug, esp-idf, release.py, board]
 source_files: [.github/workflows/build.yml, main/idf_component.yml, scripts/release.py, README.md]
-updated: 2026-04-16
+updated: 2026-04-18
 ---
 
 # 构建、烧录与调试
+
+## 如果你是软件开发者，先这样理解
+
+- `idf.py` 可以先类比成 `mvn` 或 `gradle` 这样的任务入口，只不过它最终产出的是芯片固件，不是 JVM 包。
+- `sdkconfig`、板型选择和 `release.py` 变体，更像 build profile / release flavor，而不是运行时配置文件。
+- `flash monitor` 可以先理解成“把构建产物部署到目标设备并持续看日志”。
 
 ## 环境基线
 
 - ESP-IDF: `>= 5.5.2`
 - Python 3
 - 推荐使用 ESP-IDF 插件或已配置好的终端环境
+- 如果你在 Windows 下开发，建议同时参考 `windows-build-and-env-isolation.md`，把 ESP-IDF 环境和仓库 Python 工具环境分开管理
 
 ## 常用命令
 

@@ -4,10 +4,16 @@ status: seed
 summary: 说明 xiaozhi-esp32 是什么、核心目录在哪里、建议从哪些入口读代码。
 keywords: [project-map, esp-idf, mcp, audio, boards, ota]
 source_files: [README.md, CLAUDE.md, main/application.cc, main/main.cc, main/CMakeLists.txt]
-updated: 2026-04-16
+updated: 2026-04-18
 ---
 
 # 项目地图
+
+## 如果你是软件开发者，先这样理解
+
+- `main/` 可以先类比成应用主模块，`main/boards/` 是硬件环境适配层，`main/protocols/` 是联网传输适配层，`scripts/` 是构建发布工具层。
+- 你现在不用先会看原理图，先搞清“谁负责业务编排，谁负责硬件接入”，阅读收益会更高。
+- 这篇文档的目标是回答“从哪里看代码最容易建立全局感”，不是先把某个驱动细节讲完。
 
 ## 项目是什么
 

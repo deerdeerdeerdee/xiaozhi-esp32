@@ -4,10 +4,16 @@ status: active
 summary: 解释 Protocol 抽象层如何统一会话控制消息，并比较 WebSocket 与 MQTT+UDP 两种实现的握手、音频承载、错误处理和重连策略。
 keywords: [protocol, websocket, mqtt, udp, hello, session, mcp, transport, aes-ctr, binary-protocol]
 source_files: [main/protocols/protocol.h, main/protocols/protocol.cc, main/protocols/websocket_protocol.h, main/protocols/websocket_protocol.cc, main/protocols/mqtt_protocol.h, main/protocols/mqtt_protocol.cc, docs/websocket.md, docs/mqtt-udp.md, docs/mcp-protocol.md]
-updated: 2026-04-16
+updated: 2026-04-18
 ---
 
 # 协议层深度拆解
+
+## 如果你是软件开发者，先这样理解
+
+- `Protocol` 可以先类比成一个传输抽象接口或客户端 SDK 门面，上层只依赖统一能力，不依赖具体传输实现。
+- `WebSocket` 和 `MQTT + UDP` 在这里更像两套底层 transport adapter，它们共享同一套会话语义，但实现成本和复杂度不同。
+- 这篇文档最适合先看生命周期、握手和消息语义，再看二进制音频承载细节。
 
 ## 核心结论
 
@@ -46,6 +52,136 @@ Application
 - 收服务端 JSON 和下行音频
 
 协议层对上层暴露的是会话语义，不是 socket 细节。
+
+## 用 Java Web 背景做一层角色映射
+
+如果你来自 `Java Web` 或后端开发背景，可以先把协议层理解成“设备侧的统一客户端通信门面”。
+
+| 你熟悉的软件概念 | 在这个项目里的近似对应 | 先怎么理解 |
+| --- | --- | --- |
+| 一个统一的 client interface | `Protocol` | 上层只依赖统一接口，不关心具体传输 |
+| 两个不同实现的 SDK adapter | `WebsocketProtocol` / `MqttProtocol` | 同一套会话语义的两种底层实现 |
+| 控制面 API | JSON 消息 | `hello / listen / abort / mcp / goodbye` |
+| 数据面流 | 音频二进制 | Opus 音频包，承载方式因协议而异 |
+| 长连接客户端 | WebSocket / MQTT | 保持与服务端的持续会话 |
+| 控制面和数据面拆分 | MQTT + UDP | MQTT 管控制，UDP 管实时音频 |
+
+你可以先把协议层拆成两层来看：
+
+1. 统一会话语义
+   - 开会话
+   - 发控制消息
+   - 发上行音频
+   - 收 JSON
+   - 收下行音频
+2. 底层传输实现
+   - WebSocket 单通道
+   - MQTT 控制 + UDP 音频双通道
+
+这两层不要混着看。
+
+第一次读这篇时，先抓第 1 层，后面再补第 2 层，会轻松很多。
+
+## 第一次读源码时的最小抓手
+
+如果你第一次真正打开 `main/protocols/`，推荐只先盯下面几个入口：
+
+1. `protocol.h`
+2. `Protocol::SendStartListening()` / `SendStopListening()` / `SendMcpMessage()`
+3. `WebsocketProtocol::OpenAudioChannel()`
+4. `WebsocketProtocol::ParseServerHello()`
+5. `MqttProtocol::Start()`
+6. `MqttProtocol::OpenAudioChannel()`
+7. `MqttProtocol::ParseServerHello()`
+8. `MqttProtocol::SendAudio()`
+
+这样读的原因是：
+
+- `protocol.h` 回答“统一接口长什么样”
+- `protocol.cc` 回答“公共控制消息怎么拼”
+- `WebsocketProtocol::OpenAudioChannel()` 回答“WebSocket 路线怎么建会话”
+- `MqttProtocol::Start()` + `OpenAudioChannel()` 回答“MQTT 路线为什么是两阶段”
+- `ParseServerHello()` 回答“真正什么时候算会话打开”
+- `MqttProtocol::SendAudio()` 回答“为什么 MQTT 路线复杂得多”
+
+你只要先把这些函数看顺，就已经抓住协议层主干了。
+
+## 第一次阅读时不要卡住的点
+
+下面这些内容第一次读时知道“它们属于哪一类问题”就够，不要一开始死磕实现细枝末节：
+
+- `BinaryProtocol2 / BinaryProtocol3`
+  - 先把它们当成 WebSocket 音频二进制包的不同协议头
+- `AES-CTR`
+  - 先把它当成 MQTT+UDP 路线下的音频加密方式
+- `nonce`
+  - 先把它当成加密所需的包级上下文，不用第一次就研究每个字节
+- `sequence`
+  - 先把它当成 UDP 音频包去重和乱序检测的序列号
+- `frame_duration / sample_rate`
+  - 先把它们当成会话协商得到的音频参数
+
+第一次读协议层，最应该抓的不是这些底层细节，而是：
+
+- 会话什么时候算建立成功
+- 上层通过什么统一接口驱动协议层
+- 服务端消息什么时候回到 `Application`
+- 两种实现到底在哪一层分岔
+
+## 用一条“开始监听”链路串着读
+
+如果你想像后端排查一次调用链那样读源码，最适合先顺这一条：
+
+```text
+Application::InitializeProtocol()
+  -> 选择 Protocol 实现
+  -> 注册 OnIncomingJson / OnIncomingAudio / OnAudioChannelOpened 等回调
+  -> protocol_->Start()
+
+用户触发开始对话
+  -> Application::HandleToggleChatEvent()
+  -> ContinueOpenAudioChannel()
+  -> protocol_->OpenAudioChannel()
+  -> 发送客户端 hello
+  -> 等待服务端 hello
+  -> ParseServerHello()
+  -> on_audio_channel_opened_
+  -> Application::HandleStateChangedEvent()
+  -> protocol_->SendStartListening(...)
+```
+
+这条链路有两个非常重要的阅读价值：
+
+- 它把 `Application` 和 `Protocol` 的边界串起来了
+- 它让你看清“连接成功”不等于“音频会话可用”
+
+### WebSocket 路线怎么理解
+
+可以先把它理解成：
+
+- `OpenAudioChannel()` 时才真正创建并连接 WebSocket
+- 连接成功后立刻发 `hello`
+- 收到服务端 `hello` 才算音频会话真正打开
+
+所以 WebSocket 路线更像：
+
+- 一条连接承载控制面和数据面
+
+### MQTT 路线怎么理解
+
+可以先把它理解成：
+
+- `Start()` 先把 MQTT 控制连接连上
+- `OpenAudioChannel()` 再通过 `hello` 申请 UDP 音频通道
+- 服务端 `hello` 返回 UDP 地址、端口、密钥、nonce
+- 之后才真正能收发音频
+
+所以 MQTT 路线更像：
+
+- 先连控制总线
+- 再申请一个独立的数据通道
+
+这和很多后端系统里的“控制面 / 数据面分离”是同一种思路。
 
 ## `Protocol` 抽象层
 
@@ -336,6 +472,28 @@ MQTT 模式关闭音频通道时：
 - `Application::OnIncomingJson` 会解释 `tts/stt/llm/mcp/system/alert`
 
 这层边界非常干净，是后面替换服务端或改传输协议时最值得保护的地方。
+
+## 对软件开发者最值得先记住的边界
+
+如果把这一层压缩成几条最重要的工程边界，可以记成下面这样：
+
+- `Application` 决定“何时开始一轮会话”
+- `Protocol` 决定“怎样把这轮会话翻译成网络消息”
+- `Protocol` 不决定 UI，也不决定状态机
+- `Application` 不关心底层到底是 WebSocket 还是 MQTT+UDP
+
+也就是说：
+
+- 协议层更像一个“会话传输适配层”
+- 不是“业务逻辑层”
+- 也不是“音频处理层”
+
+后面你如果改协议相关代码，先问一句：
+
+- 我是在改会话语义？
+- 还是在改具体传输细节？
+
+这能帮你快速判断改动应该落在哪一层。
 
 ## MCP 在协议层里的位置
 

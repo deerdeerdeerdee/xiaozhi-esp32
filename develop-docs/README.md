@@ -1,5 +1,11 @@
 # develop-docs 文档库
 
+## 如果你是软件开发者，先这样理解
+
+- 如果你来自 Java Web 或其他后端开发背景，可以先把这个仓库理解成“运行在 ESP32 上的单体应用”，只是把数据库、消息队列、前端页面换成了显示、音频、按键和网络外设。
+- `Application` 更像总编排服务，`Protocol` 更像传输适配层，`Board` 更像基础设施装配层，`scripts/` 则更像构建、打包和发布工具链。
+- 阅读时优先抓“系统角色、边界和调用链”，再进入驱动和引脚细节，会轻松很多。
+
 `develop-docs/` 用来沉淀我们对 `xiaozhi-esp32` 的学习结果、二次开发方案和实现决策。
 
 目标只有两个：
@@ -34,15 +40,30 @@ develop-docs/
 
 1. [00-index.md](./00-index.md)
 2. [01-overview/project-map.md](./01-overview/project-map.md)
-3. [02-architecture/runtime-architecture.md](./02-architecture/runtime-architecture.md)
-4. [04-modules/application.md](./04-modules/application.md)
-5. [04-modules/audio-pipeline.md](./04-modules/audio-pipeline.md)
-6. [04-modules/protocol-layer.md](./04-modules/protocol-layer.md)
-7. [04-modules/board-framework.md](./04-modules/board-framework.md)
-8. [04-modules/settings-and-activation.md](./04-modules/settings-and-activation.md)
-9. [05-customization/custom-board-workflow.md](./05-customization/custom-board-workflow.md)
-10. [05-customization/no-hardware-preflight.md](./05-customization/no-hardware-preflight.md)
-11. [03-development/build-flash-debug.md](./03-development/build-flash-debug.md)
+3. [01-overview/java-web-developer-onboarding.md](./01-overview/java-web-developer-onboarding.md)
+4. [01-overview/global-architecture-roadmap.md](./01-overview/global-architecture-roadmap.md)
+5. [02-architecture/runtime-architecture.md](./02-architecture/runtime-architecture.md)
+6. [02-architecture/ai-capabilities-and-mcp-implementation.md](./02-architecture/ai-capabilities-and-mcp-implementation.md)
+7. [04-modules/application.md](./04-modules/application.md)
+8. [04-modules/audio-pipeline.md](./04-modules/audio-pipeline.md)
+9. [04-modules/protocol-layer.md](./04-modules/protocol-layer.md)
+10. [04-modules/display-system.md](./04-modules/display-system.md)
+11. [04-modules/board-framework.md](./04-modules/board-framework.md)
+12. [04-modules/settings-and-activation.md](./04-modules/settings-and-activation.md)
+13. [05-customization/custom-board-workflow.md](./05-customization/custom-board-workflow.md)
+14. [05-customization/assets-and-ui-customization.md](./05-customization/assets-and-ui-customization.md)
+15. [05-customization/assets-index-json-workflow.md](./05-customization/assets-index-json-workflow.md)
+16. [05-customization/build-default-assets-script-design.md](./05-customization/build-default-assets-script-design.md)
+17. [05-customization/mcp-tool-extension.md](./05-customization/mcp-tool-extension.md)
+18. [05-customization/ai-farm-demo-agent-architecture.md](./05-customization/ai-farm-demo-agent-architecture.md)
+19. [05-customization/no-hardware-preflight.md](./05-customization/no-hardware-preflight.md)
+20. [05-customization/productization-cutting-guide.md](./05-customization/productization-cutting-guide.md)
+21. [05-customization/sku-config-draft.md](./05-customization/sku-config-draft.md)
+22. [05-customization/custom-board-layout-draft.md](./05-customization/custom-board-layout-draft.md)
+23. [05-customization/board-task-breakdown.md](./05-customization/board-task-breakdown.md)
+24. [05-customization/board-scaffold-draft.md](./05-customization/board-scaffold-draft.md)
+25. [03-development/windows-build-and-env-isolation.md](./03-development/windows-build-and-env-isolation.md)
+26. [03-development/build-flash-debug.md](./03-development/build-flash-debug.md)
 
 ## 当前结构建议
 
@@ -52,7 +73,7 @@ develop-docs/
 - `04-modules/`: 回答“某个模块内部怎么工作”
 - `05-customization/`: 回答“如果我要改、我要接板、我要二开，该怎么下手”
 
-其中 `05-customization/` 是从“读懂项目”走向“开始动手”的桥接层，后续优先在这里沉淀板级接入、MCP 工具扩展、资源定制、产品裁剪类文档。
+其中 `05-customization/` 是从“读懂项目”走向“开始动手”的桥接层，后续优先在这里沉淀板级接入、脚手架设计、MCP 工具扩展、资源定制、产品裁剪类文档。
 
 ## 后续补充策略
 

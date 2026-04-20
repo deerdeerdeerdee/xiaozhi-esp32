@@ -4,10 +4,16 @@ status: template
 summary: 用于记录二次开发中的关键技术决策。
 keywords: [template, adr, decision]
 source_files: []
-updated: 2026-04-16
+updated: 2026-04-18
 ---
 
 # ADR: 决策标题
+
+## 如果你是软件开发者，先这样理解
+
+- 用 2 到 4 条说明这次决策在系统里相当于什么。
+- 可以把它类比成架构分层、构建策略、接口契约、部署 profile 或资源打包路线的取舍。
+- 先让读者理解“为什么这件事值得做决策记录”，再展开具体方案。
 
 ## 背景
 

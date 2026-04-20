@@ -4,10 +4,16 @@ status: seed
 summary: 从启动、联网、对话、MCP 到 OTA 的角度说明运行时核心链路。
 keywords: [runtime, application, audio, protocol, mcp, ota, state-machine]
 source_files: [main/main.cc, main/application.cc, main/device_state_machine.cc, main/mcp_server.cc, main/ota.cc]
-updated: 2026-04-16
+updated: 2026-04-18
 ---
 
 # 运行架构
+
+## 如果你是软件开发者，先这样理解
+
+- 可以把 `main.cc` 看成 bootstrap，把 `Application` 看成系统总编排器，把 `DeviceStateMachine` 看成状态迁移规则器，把 `Ota` 看成远程配置与升级服务。
+- 这篇文档最像后端系统里的启动链路图和责任分层图，重点是“系统怎么串起来”，不是“某个外设怎么初始化”。
+- 如果读到嵌入式术语先别停，先抓住启动、配置、建链路、会话、更新这几条主线。
 
 ## 核心结论
 

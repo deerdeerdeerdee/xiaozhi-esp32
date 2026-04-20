@@ -4,10 +4,16 @@ status: active
 summary: 解释 AudioService 如何组织音频采集、唤醒词检测、语音处理、Opus 编解码、播放队列以及 AEC/VAD/功耗策略。
 keywords: [audio-service, audio-pipeline, wake-word, aec, vad, opus, ogg, resampler, power-management]
 source_files: [main/audio/audio_service.h, main/audio/audio_service.cc, main/audio/audio_codec.h, main/audio/audio_processor.h, main/audio/processors/afe_audio_processor.cc, main/audio/processors/no_audio_processor.cc, main/audio/wake_word.h, main/audio/wake_words/afe_wake_word.cc, main/audio/wake_words/custom_wake_word.cc, main/audio/wake_words/esp_wake_word.cc, main/audio/demuxer/ogg_demuxer.h, main/assets.cc]
-updated: 2026-04-16
+updated: 2026-04-19
 ---
 
 # 音频链路深度拆解
+
+## 如果你是软件开发者，先这样理解
+
+- `AudioService` 可以先看成一个高并发媒体子系统，而不是普通工具类；它内部是明确的 producer-consumer pipeline。
+- 采集、处理、播放拆成多任务和多队列，和后端里把接入、处理、下游输出拆成独立阶段是同一种工程思路。
+- 阅读时先抓“输入 -> 处理 -> 输出”的主链路，再看 `AFE / VAD / AEC` 这类音频算法术语。
 
 ## 核心结论
 
@@ -44,6 +50,112 @@ Application
 ```
 
 `Application` 只决定“现在该听、该说、该播、该升级”，真正的音频时序、队列和编解码都在 `AudioService` 内部完成。
+
+## 用 Java Web 背景做一层角色映射
+
+如果你来自 `Java Web` 或常规后端开发背景，可以先把音频模块拆成熟悉的几个角色，而不是直接把它看成“DSP 黑盒”：
+
+| 你熟悉的软件概念 | 在这个项目里的近似对应 | 先怎么理解 |
+| --- | --- | --- |
+| 一个独立的高并发子系统 | `AudioService` | 管音频采集、处理、编码、播放的总调度器 |
+| 接入层 / 输入适配器 | `AudioCodec` | 负责和硬件麦克风、喇叭打交道 |
+| 流式处理中间件 | `AudioProcessor` | 对上行 PCM 做清洗、VAD、AEC 等处理 |
+| 规则触发器 / 检测器 | `WakeWord` | 监听音频流里的唤醒词事件 |
+| 编解码 worker | `OpusCodecTask` | 负责把 PCM 和 Opus 互转 |
+| 上下游队列 | `audio_*_queue_` | 让采集、处理、发送、播放解耦 |
+| 上层编排者 | `Application` | 只切模式，不碰 PCM 处理细节 |
+
+最值得先记住的是：
+
+- `AudioService` 不是“某个音频算法类”。
+- 它更像一个设备侧媒体运行时。
+- 里面的算法、唤醒词、编解码、播放，只是这个运行时里的几个处理阶段。
+
+## 第一次读源码时的最小抓手
+
+第一次看 `audio/`，建议不要从某个唤醒词实现开始啃。最推荐先盯下面 8 个入口：
+
+1. `main/audio/audio_service.h`
+2. `main/audio/audio_service.cc` 里的 `Initialize()`
+3. `main/audio/audio_service.cc` 里的 `Start()`
+4. `main/audio/audio_service.cc` 里的 `AudioInputTask()`
+5. `main/audio/audio_service.cc` 里的 `OpusCodecTask()`
+6. `main/audio/audio_service.cc` 里的 `EnableWakeWordDetection()`
+7. `main/audio/audio_service.cc` 里的 `EnableVoiceProcessing()`
+8. `main/application.cc` 里的 `Initialize()` / `HandleWakeWordDetectedEvent()`
+
+这样读的原因很简单：
+
+- `audio_service.h` 回答“音频子系统对外到底暴露什么能力”
+- `Initialize()` 回答“音频子系统启动时把哪些部件装起来”
+- `Start()` 回答“真正跑起来时创建了哪些任务”
+- `AudioInputTask()` 回答“麦克风数据是怎么被分发的”
+- `OpusCodecTask()` 回答“PCM 和 Opus 是在哪里互转的”
+- `EnableWakeWordDetection()` / `EnableVoiceProcessing()` 回答“`Application` 切状态时，音频子系统内部到底切了什么”
+- `application.cc` 里的两个入口回答“音频子系统怎样反向影响上层状态机”
+
+如果你先把这 8 个点读顺，后面再去看 `AfeWakeWord`、`CustomWakeWord`、`AfeAudioProcessor`，难度会下降很多。
+
+## 第一次阅读时不要卡住的点
+
+下面这些词第一次看时，只要知道“它们属于哪一层”就够，不要先深挖：
+
+- `AFE`
+  - 先把它当成 ESP 提供的音频前处理框架
+- `VAD`
+  - 先把它当成“有没有人在说话”的检测信号
+- `AEC`
+  - 先把它当成“消回声”的能力，不用先研究实现细节
+- `WakeNet` / `MultiNet`
+  - 先把它们当成两种不同的唤醒/命令词模型路线
+- `esp_ae_rate_cvt`
+  - 先把它当成重采样工具
+- `Opus`
+  - 先把它当成音频传输格式，而不是先研究编码参数
+
+第一次读音频模块，最应该抓的不是算法名词，而是：
+
+- 音频数据从哪里进来
+- 进来之后走了哪条分支
+- 什么情况下进唤醒词，什么情况下进语音处理
+- 最终是谁把音频送给 `Application` 和 `Protocol`
+
+## 用一条“从唤醒词到开始上传音频”链路串着读
+
+如果你更习惯像排查后端请求链路那样读代码，最适合先顺下面这条：
+
+```text
+Application::HandleStateChangedEvent()
+  -> AudioService::EnableWakeWordDetection(true)
+
+AudioInputTask
+  -> ReadAudioData()
+  -> wake_word_->Feed(data)
+  -> on_wake_word_detected callback
+  -> Application 收到 MAIN_EVENT_WAKE_WORD_DETECTED
+  -> HandleWakeWordDetectedEvent()
+  -> EncodeWakeWord()
+  -> ContinueWakeWordInvoke()
+  -> EnableVoiceProcessing(true)
+
+AudioInputTask
+  -> audio_processor_->Feed(...)
+  -> AudioProcessor 输出 60ms PCM
+  -> audio_encode_queue_
+  -> OpusCodecTask 编码
+  -> audio_send_queue_
+  -> Application::PopPacketFromSendQueue()
+  -> Protocol::SendAudio()
+```
+
+这条链路非常适合建立第一层理解，因为它把音频模块最关键的四件事都串起来了：
+
+- 音频模式切换
+- 唤醒词检测
+- PCM 到 Opus 的编码路径
+- `AudioService` 和 `Application` / `Protocol` 的边界
+
+你把这条链路看顺以后，再去看“服务端 TTS 怎么播放回来”就容易很多。
 
 ## 三任务并发模型
 
@@ -136,6 +248,12 @@ Protocol 收到 Opus
 
 这说明提示音、激活码播报、升级提示等并没有单独做 PCM 播放器，而是复用了统一的 Opus 下行链路。
 
+如果用后端系统的视角理解：
+
+- 提示音播放不是另一套播放器
+- 它更像“把本地资源伪装成一段标准下行音频流”
+- 然后复用和服务端 TTS 一样的解码、播放通道
+
 ## 音频模式切换
 
 `AudioService` 对外暴露了四个最重要的控制开关：
@@ -178,6 +296,12 @@ Protocol 收到 Opus
 - 再复用普通下行解码/播放链路回放
 
 这意味着录音测试本质上是在验证“采集 + 编码 + 解码 + 播放”整条链路，而不是只测麦克风。
+
+这个点对二开很重要，因为它意味着：
+
+- 录音测试不是一个“孤立的小工具”
+- 它实际覆盖的是音频主链路的大部分关键环节
+- 后续如果你改了编码参数、播放队列或解码链路，录音测试会成为一个很好的回归验证入口
 
 ## AFE、VAD、AEC 的关系
 
@@ -283,6 +407,13 @@ Protocol 收到 Opus
 
 对 `AudioService` 来说，板级差异应尽量止步于 `AudioCodec` 实现层。只要 `InputData()` / `OutputData()` 行为稳定，上层链路不应感知具体 codec 芯片。
 
+如果你来自软件开发背景，可以先把 `AudioCodec` 当成：
+
+- “音频硬件 HAL”
+- 或者“设备侧的音频 driver facade”
+
+这层最重要的职责不是做业务决策，而是把真实硬件差异压到统一输入/输出接口后面。
+
 ## 重采样策略
 
 存在两类重采样：
@@ -324,6 +455,12 @@ Protocol 收到 Opus
 - `Application` 只从 `audio_send_queue_` 取包，不碰 PCM 内部细节
 
 这个边界很重要。后续二开时，如果你发现自己准备在 `Application` 里直接处理 PCM，通常说明层次已经开始混乱。
+
+再压缩成一句更适合记忆的话：
+
+- `Application` 决定“什么时候听和说”
+- `AudioService` 决定“怎么把声音处理成可传输、可播放的数据”
+- `AudioCodec` 决定“怎么和真实音频硬件打交道”
 
 ## 二次开发落点
 
